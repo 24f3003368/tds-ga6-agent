@@ -70,32 +70,40 @@ class LLMClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
     ) -> LLMResponse:
-        for attempt in range(3):
-            try:
-                if self.settings.llm_provider == "gemini":
-                    return await self._complete_gemini(system_prompt, messages, tools)
-                if self.settings.llm_provider == "anthropic":
-                    return await self._complete_anthropic(system_prompt, messages, tools)
-                return await self._complete_openai(system_prompt, messages, tools)
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code in {429, 500, 502, 503, 504} and attempt < 2:
-                    await asyncio.sleep(2.0 * (attempt + 1))
-                    continue
-                raise RuntimeError(
-                    f"LLM API error {exc.response.status_code}: {exc.response.text[:500]}"
-                ) from exc
-            except httpx.TransportError:
-                if attempt < 2:
-                    await asyncio.sleep(2.0 * (attempt + 1))
-                    continue
-                raise
-        raise RuntimeError("Unreachable LLM retry loop")
+        models_to_try = [self.settings.llm_model]
+        if self.settings.llm_provider == "gemini" and self.settings.llm_model != "gemini-3.5-flash-lite":
+            models_to_try.append("gemini-3.5-flash-lite")
+
+        last_exc: Exception | None = None
+        for model in models_to_try:
+            for attempt in range(3):
+                try:
+                    if self.settings.llm_provider == "gemini":
+                        return await self._complete_gemini(system_prompt, messages, tools, model=model)
+                    if self.settings.llm_provider == "anthropic":
+                        return await self._complete_anthropic(system_prompt, messages, tools, model=model)
+                    return await self._complete_openai(system_prompt, messages, tools, model=model)
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code in {429, 500, 502, 503, 504} and attempt < 2:
+                        await asyncio.sleep(2.0 * (attempt + 1))
+                        continue
+                    last_exc = RuntimeError(f"LLM API error {exc.response.status_code} ({model}): {exc.response.text[:500]}")
+                    break
+                except httpx.TransportError as exc:
+                    if attempt < 2:
+                        await asyncio.sleep(2.0 * (attempt + 1))
+                        continue
+                    last_exc = exc
+                    break
+        assert last_exc is not None
+        raise last_exc
 
     async def _complete_openai(
         self,
         system_prompt: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
+        model: str | None = None,
     ) -> LLMResponse:
         oai_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         for m in messages:
@@ -116,7 +124,7 @@ class LLMClient:
                 oai_messages.append(m)
 
         payload = {
-            "model": self.settings.llm_model,
+            "model": model or self.settings.llm_model,
             "messages": oai_messages,
             "tools": [
                 {
@@ -155,6 +163,7 @@ class LLMClient:
         system_prompt: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
+        model: str | None = None,
     ) -> LLMResponse:
         contents: list[dict[str, Any]] = []
         for m in messages:
@@ -208,7 +217,7 @@ class LLMClient:
             ],
             "generationConfig": {"temperature": 0.2, "maxOutputTokens": self.settings.llm_max_tokens},
         }
-        url = f"{self.settings.llm_base_url}/models/{self.settings.llm_model}:generateContent"
+        url = f"{self.settings.llm_base_url}/models/{model or self.settings.llm_model}:generateContent"
         resp = await self.http.post(url, params={"key": self.settings.llm_api_key}, json=payload)
         resp.raise_for_status()
         parts = resp.json()["candidates"][0]["content"].get("parts", [])
@@ -237,6 +246,7 @@ class LLMClient:
         system_prompt: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
+        model: str | None = None,
     ) -> LLMResponse:
         ant_messages: list[dict[str, Any]] = []
         for m in messages:
@@ -266,7 +276,7 @@ class LLMClient:
                     ant_messages.append({"role": "user", "content": [block]})
 
         payload = {
-            "model": self.settings.llm_model,
+            "model": model or self.settings.llm_model,
             "max_tokens": self.settings.llm_max_tokens,
             "system": system_prompt,
             "messages": ant_messages,

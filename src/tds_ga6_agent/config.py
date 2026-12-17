@@ -78,7 +78,7 @@ class Settings:
             "anthropic": "https://api.anthropic.com/v1",
         }
         default_models = {
-            "gemini": "gemini-2.5-flash",
+            "gemini": "gemini-3-flash-preview",
             "openai": "gpt-4.1-mini",
             "anthropic": "claude-sonnet-4-5",
         }
